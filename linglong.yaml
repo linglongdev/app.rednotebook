@@ -1,0 +1,118 @@
+version: "1"
+
+package:
+  id: app.rednotebook
+  name: rednotebook
+  version: 2.39.0.0
+  kind: app
+  description: |
+    Modern desktop diary and personal journaling tool. Format, tag and
+    search your entries, add pictures, links and customisable templates,
+    spell check your notes, and export to plain text, HTML, LaTeX or PDF.
+
+command:
+  - /opt/apps/app.rednotebook/files/bin/rednotebook
+
+base: org.deepin.base/25.2.2
+
+sources:
+  - kind: git
+    url: https://github.com/jendrikseipp/rednotebook.git
+    commit: afcb63b24f3c7fbe60c2f7bfb67bc6e53968dbf0
+    name: rednotebook
+  - kind: file
+    url: https://ci.deepin.com/repo/deepin/deepin-community/stable/pool/main/w/webkit2gtk/libwebkit2gtk-4.1-0_2.50.4-1~deb12u1deepin2_amd64.deb
+    digest: 81b33098de035ea473cc08d1b8a451afee050789015b0da539745f986926908c
+    name: webkit-deb
+
+build: |
+  set -e
+
+  cd /project/linglong/sources/rednotebook
+
+  # Install the rednotebook python package
+  mkdir -p ${PREFIX}/bin ${PREFIX}/share/rednotebook
+  cp -a rednotebook ${PREFIX}/share/rednotebook/
+
+  # Build and install translations
+  mkdir -p ${PREFIX}/share/locale
+  python3 dev/build_translations.py /tmp/rn-locale
+  cp -a /tmp/rn-locale/* ${PREFIX}/share/locale/
+
+  # Install desktop / icon / metainfo files
+  mkdir -p ${PREFIX}/share/applications
+  mkdir -p ${PREFIX}/share/icons/hicolor/scalable/apps
+  mkdir -p ${PREFIX}/share/metainfo
+  cp data/rednotebook.desktop ${PREFIX}/share/applications/
+  cp rednotebook/images/rednotebook-icon/rednotebook.svg ${PREFIX}/share/icons/hicolor/scalable/apps/
+  cp data/rednotebook.appdata.xml ${PREFIX}/share/metainfo/
+
+  # WebKit2GTK locates its helper processes (WebKitNetworkProcess etc.) at a
+  # path compiled into libwebkit2gtk-4.1.so.0, so the .so must be relocated and
+  # patched at build time (both /usr and $PREFIX are read-only at runtime).
+  # Extract the webkit .so + helpers from the bundled deb into $PREFIX, then
+  # rewrite the hardcoded /usr/lib/<triplet>/webkit2gtk-4.1 string to a same
+  # -length placeholder. mktemp keeps the placeholder length fixed while making
+  # it unique, and the app's etc/profile links the placeholder back to the
+  # bundled helpers before the application is launched.
+  WEBKIT_DEB=/project/linglong/sources/webkit-deb
+  rm -rf /tmp/webkit-ex && mkdir -p /tmp/webkit-ex
+  dpkg-deb -x "$WEBKIT_DEB" /tmp/webkit-ex
+  mkdir -p ${PREFIX}/lib/x86_64-linux-gnu
+  cp /tmp/webkit-ex/usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0.19.7 ${PREFIX}/lib/x86_64-linux-gnu/
+  ln -sf libwebkit2gtk-4.1.so.0.19.7 ${PREFIX}/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0
+  cp -a /tmp/webkit-ex/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1 ${PREFIX}/lib/x86_64-linux-gnu/
+  tmpdir=$(mktemp -d /tmp/lib_XXXXXXXXXXXXXXXX_webkit2gtk-4.1)
+  sed -i "s|/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1|$tmpdir|g" ${PREFIX}/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0.19.7
+  mkdir -p ${PREFIX}/etc
+  echo "rm -r $tmpdir || true" >> ${PREFIX}/etc/profile
+  echo "ln -s ${PREFIX}/lib/x86_64-linux-gnu/webkit2gtk-4.1 $tmpdir" >> ${PREFIX}/etc/profile
+
+  # Wrapper script. The rednotebook python package, python3-gi/pyyaml and the
+  # girepository typelibs are all placed under $PREFIX by linyaps; the base
+  # python3 does not search these paths, so export them explicitly.
+  cat > ${PREFIX}/bin/rednotebook <<'PYEOF'
+  #!/usr/bin/env python3
+  import os
+  import sys
+
+  prefix = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+  libdir = os.path.join(prefix, "lib", "python3", "dist-packages")
+  if os.path.isdir(libdir):
+      sys.path.insert(0, libdir)
+
+  typelib = os.path.join(prefix, "lib", "x86_64-linux-gnu", "girepository-1.0")
+  gi_env = os.environ.get("GI_TYPELIB_PATH", "")
+  if os.path.isdir(typelib) and typelib not in gi_env.split(os.pathsep):
+      os.environ["GI_TYPELIB_PATH"] = typelib + (os.pathsep + gi_env if gi_env else "")
+
+  pkgdir = os.path.join(prefix, "share", "rednotebook")
+  sys.path.insert(0, pkgdir)
+
+  from rednotebook import journal
+
+  journal.main()
+  PYEOF
+  chmod +x ${PREFIX}/bin/rednotebook
+
+buildext:
+  apt:
+    build_depends:
+      - gettext
+      - python3
+      - python3-setuptools
+    depends:
+      - python3
+      - python3-gi
+      - python3-yaml
+      - python3-enchant
+      - gir1.2-gtk-3.0
+      - gir1.2-gdk-3.0
+      - gir1.2-gdkpixbuf-2.0
+      - gir1.2-gio-2.0
+      - gir1.2-glib-2.0
+      - gir1.2-gobject-2.0
+      - gir1.2-girepository-2.0
+      - gir1.2-gtksource-4
+      - gir1.2-pango-1.0
+      - gir1.2-webkit2-4.1
